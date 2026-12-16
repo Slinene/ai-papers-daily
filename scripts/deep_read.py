@@ -43,7 +43,7 @@ DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "").strip() or "deepseek-v4-pr
 PDF_MAX_CHARS = int(os.environ.get("DEEP_PDF_MAX_CHARS", "80000"))
 
 client = OpenAI(api_key=DEEPSEEK_API_KEY, base_url=DEEPSEEK_BASE_URL,
-                timeout=httpx.Timeout(300.0, connect=15.0), max_retries=2)
+                timeout=300.0, max_retries=2)
 
 SYSTEM = """你是论文深度解读专家，读者是 AI 算法工程师。读完整篇论文，产出「可复现细节级」的中文深度解读。
 目标不是摘要，而是让工程师读完就能理解到能复现的程度：每个子模块的输入/输出、关键公式（带符号含义）、张量维度、训练目标/loss、关键超参、数据构造。

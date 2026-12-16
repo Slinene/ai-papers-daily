@@ -60,7 +60,7 @@ PDF_TEXT_MAX_CHARS = env_int("PDF_TEXT_MAX_CHARS", 60000)
 client = OpenAI(
     api_key=DEEPSEEK_API_KEY,
     base_url=DEEPSEEK_BASE_URL,
-    timeout=httpx.Timeout(120.0, connect=15.0),
+    timeout=120.0,
     max_retries=2,
 )
 
