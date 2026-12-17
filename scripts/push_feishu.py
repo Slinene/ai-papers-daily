@@ -298,10 +298,12 @@ def get_tenant_access_token() -> str:
     url = f"{FEISHU_OPEN_HOST}/open-apis/auth/v3/tenant_access_token/internal"
     with httpx.Client(timeout=15.0) as cli:
         r = cli.post(url, json={"app_id": FEISHU_APP_ID, "app_secret": FEISHU_APP_SECRET})
-        r.raise_for_status()
+    try:
         data = r.json()
-    if data.get("code") != 0:
-        raise RuntimeError(f"tenant_access_token error: {data}")
+    except ValueError:
+        data = {"_raw": r.text[:300]}
+    if r.status_code >= 400 or data.get("code") != 0:
+        raise RuntimeError(f"tenant_access_token error: HTTP {r.status_code} {data}")
     _token_cache["token"] = data["tenant_access_token"]
     _token_cache["expire_at"] = now + int(data.get("expire", 7200))
     return _token_cache["token"]
