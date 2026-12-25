@@ -128,6 +128,10 @@ jobs:
       # Non-fatal: the site is already deployed by this point. A Feishu
       # misconfig (wrong chat_id / bot not in group) must not red-flag the
       # whole run. The error still shows in this step's log.
+      # Off by default since 2026-12: Feishu risk control (210001) rejects this
+      # app from outside the corporate network, so a local job sends the card.
+      # Set repo variable FEISHU_PUSH_FROM_ACTIONS=1 to turn this back on.
       - name: Push Feishu digest
+        if: vars.FEISHU_PUSH_FROM_ACTIONS == '1'
         continue-on-error: true
         run: python scripts/push_feishu.py
