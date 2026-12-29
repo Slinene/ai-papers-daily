@@ -25,6 +25,8 @@ unverified: false
 
 ## 为什么量化才是瓶颈
 
+![Figure 1 — 同一批物品的两种视角。左：语义视角下鼠标和 U 盘按品类完全可分（ARI 0.99）；右：协同视角下两类点彻底混在一起（ARI 0.00），说明内容上毫无关系的商品可以被同一批用户消费。这是全文的出发点：内容语义和协同偏好刻画的不是同一件事](/ai-papers-daily/figures/sidrec-end-to-end-semantic-id-representation-and-modeling-fo/fig1.png)
+
 图 1 是全文最有说服力的一张图：同一批物品在语义视角下按品类完全可分（ARI 0.99），在协同视角下几乎不可分（ARI 0.00）；鼠标和 U 盘内容上毫无关系，却因为被同一批用户消费而呈现相近的交互模式。
 
 既有工作已经意识到要往 SID 里注协同信息，但注入的位置不同。LETTER 用协同对比学习正则化内容码，DAS 联合优化量化和多视角协同对齐，DIG 把 tokenizer 嵌进判别式排序器让排序反馈影响码本边界。论文的判断是：这些做法主要通过对齐损失施加影响，而量化才是决定哪些表示能活到 SID 里的闸门，对齐损失改善了连续表示，不保证量化边界跟着动。
@@ -32,6 +34,8 @@ unverified: false
 第二层问题更结构性。常规两阶段训练里，即便协同信号进了 SID 构造，SID 在下游适配阶段仍然是冻结的——排序模型只能学「怎么用 SID」，无法改「SID 怎么生成」。这就是目标失配。
 
 ## 方法
+
+![Figure 3 — SIDRec 框架。左下角先把协同 embedding（可训练）与多模态 embedding（冻结）各过一个 Linear、由可训练标量门 σ 加权相加再 LayerNorm，融合结果进可微 RQ-VAE（三层 RQ）；得到的 SID token embedding 同时供候选侧（Linear Projector → DIN Attention）与历史侧（Causal Transformer）使用；顶部 4 个共享专家的 MMoE 分出 CTR Tower 和 SID Tower 两个任务门，CTR 梯度由此穿过量化回到 tokenizer](/ai-papers-daily/figures/sidrec-end-to-end-semantic-id-representation-and-modeling-fo/fig2.png)
 
 **自更新融合。** 协同 embedding 表 E 用一个训练好的排序模型初始化，并在联合训练中继续更新；多模态 embedding 固定不动。两者投影到同一空间后相加：f_i = LayerNorm(W_m·m_i + σ(a)·W_e·e_i)，σ(a) 是一个可训练标量门。融合结果送进 tokenizer。
 
@@ -45,19 +49,27 @@ unverified: false
 
 ## 实验与关键数字
 
+![Table 2 — 三个公开集主结果。SIDRec 的 AUC/GAUC 在三个集上全部第一，最强 baseline 是 TransAct（下划线行）。但要注意这 15 个对比模型从 LR 到 TransAct **全部不使用 SID**，表里没有任何一个 SID 方法，所以这张表证的是「加了这套机制比不加好」，不是「它的 SID 比别人的好」](/ai-papers-daily/figures/sidrec-end-to-end-semantic-id-representation-and-modeling-fo/fig3.png)
+
 **公开集。** Amazon Electronics（19.2 万用户 / 6.3 万物品 / 169 万交互 / 平均历史 8.78）、MovieLens-20M（平均历史 72.28）、Amazon Beauty（2.2 万用户 / 平均历史 8.88）。候选级二分类，训练采 10 个负样本、评测 100 个，统一数据切分与候选集，报 AUC 与 GAUC，单 seed 2026。
 
 **主结果（表 2）。** 对比 15 个 CTR 模型，SIDRec 在三个数据集的 AUC 和 GAUC 上全部第一。最强 baseline 是 TransAct，相对它的 AUC 增益为 3.29% / 0.32% / 4.27%，GAUC 增益为 3.19% / 0.43% / 5.15%（摘要里的 5.15% 就是 Beauty 的 GAUC）。绝对值：Electronics 0.87954 vs 0.85154、ML-20M 0.98302 vs 0.97989、Beauty 0.82376 vs 0.79001。ML-20M 上 baseline 已经到 0.98，增益空间本就很小。
 
 **消融（表 4，Electronics）。** 去掉端到端 SID（冻结分码）AUC 掉 1.97%、GAUC 掉 1.96%；去掉协同视角只掉 0.39% / 0.44%；两者都去掉掉 7.19% / 7.11%。
 
+![Table 4 — Electronics 组件消融。真正可归因给端到端分码的是 1.97%，可归因给协同融合的只有 0.39%。注意最后一行 w/o Both 的 AUC 0.81627 与 Table 2 里 DIN 的 0.81627 完全相同——退化臂就是 DIN 骨干，所以 7.19% 不该被读成端到端的收益](/ai-papers-daily/figures/sidrec-end-to-end-semantic-id-representation-and-modeling-fo/fig4.png)
+
 **协同敏感性（图 4）。** 固定模型参数、把协同 embedding 在物品间随机打乱后重算第一层码字，Electronics / ML-20M / Beauty 分别有 51.0% / 93.0% / 53.0% 的物品换了码。
+
+![Figure 4 — 固定模型参数、把协同 embedding 在物品间随机打乱后重算第一层码字。Electronics / ML-20M / Beauty 分别有 51.0% / 93.0% / 53.0% 的物品换了码。ML-20M 的 93% 是双刃的：既可读成协同信号强力生效，也可读成 SID 已退化成协同 embedding 的量化哈希](/ai-papers-daily/figures/sidrec-end-to-end-semantic-id-representation-and-modeling-fo/fig5.png)
 
 **分码稳定性（图 5、表 5）。** 换码率随训练下降，末轮整串换码率 18.2% / 20.9% / 15.1%，第一层只有 2.3% / 4.2% / 3.1%，深层明显高于浅层。换码物品的 latent 余弦仍有 0.985 / 0.954 / 0.989，换到的码字与原码字的相似度也高于随机槽基线，说明换码是换到邻近码而不是乱跳。Partition ARI 0.374–0.710、NMI 0.675–0.852，ML-20M 最低。
 
 **工业（表 6）。** 快手两个域 × Show/CTR/CVR 共六组离线评测，UAUC 与 WUAUC 六组全涨，AUC 涨五组。最大增益在 CVR：Domain 1 的 AUC +1.08pp、UAUC +2.57pp、WUAUC +2.48pp。但 Domain 2 的 CTR 只有 +0.08 / +0.06 / +0.06pp，CVR 的 AUC 是 +0.00pp。
 
 ## 可取之处
+
+![Figure 5 — 训练期换码率动态。三个数据集上整串换码率（Full）都随训练单调下降，末轮降到 18.2% / 20.9% / 15.1%，且第一层 L1（2.3% / 4.2% / 3.1%）始终远低于 L2、L3。浅层稳、深层动，意味着只解冻末层码本就可能拿到大部分端到端收益，而不必重建前缀索引](/ai-papers-daily/figures/sidrec-end-to-end-semantic-id-representation-and-modeling-fo/fig6.png)
 
 **问题定位准。** 把量化而不是表示学习认定为信息闸门，这个判断比大多数「再加一个对齐损失」的工作更切中要害，也直接决定了它为什么要做直通而不是蒸馏。
 
