@@ -23,7 +23,7 @@ unverified: false
 
 **DIGER 主张让推荐误差直接改变物品如何分码。** 前向保留推荐器看到的离散 token 序列，反向让多个候选码字按 Gumbel-Softmax 概率分到梯度，早期选错码仍有机会纠正；配套两种不确定性衰减把探索逐步收敛到利用。
 
-**这是论文主张的机制，不是它实际跑的东西。** 核查作者代码后发现，产出论文全部数字的 main 分支并未实现这条梯度通路，作者自己已在 README 中承认并发布了修复分支。详见下文「代码实际做了什么」。下面先按论文自己的叙述讲清设计，再对照代码。
+**这是论文主张的机制，不是它实际跑的东西。** 核查作者代码后发现，上述 soft update 的机械结构确实实现了、也确实在跑，但推荐损失的梯度在到达它之前就被截断，从未参与改写码本；作者自己已在 README 中承认并发布了修复分支。详见下文「代码实际做了什么」。下面先按论文自己的叙述讲清设计，再对照代码。
 
 ## 为什么推荐器要参与分码
 
@@ -33,7 +33,7 @@ unverified: false
 
 ## 论文主张的机制
 
-![Figure 3 — STE 与 DIGER 的对比。上半部 STE 硬选码（路径 1-3-2），梯度只回到被选中的那一个码字（Hard Update）；下半部 DIGER 在 logits 上加 Gumbel 噪声，可能把第二位从码 3 改选成码 2（路径变成 1-2-2），并让梯度按 Gumbel-Softmax 概率分到多个候选码字（Soft Update），噪声尺度再由不确定性衰减逐步收掉。注意这是论文主张的机制，main 分支代码并未实现图中的 Soft Update 回传](/ai-papers-daily/figures/differentiable-semantic-id-for-generative-recommendation/fig1.png)
+![Figure 3 — STE 与 DIGER 的对比。上半部 STE 硬选码（路径 1-3-2），梯度只回到被选中的那一个码字（Hard Update）；下半部 DIGER 在 logits 上加 Gumbel 噪声，可能把第二位从码 3 改选成码 2（路径变成 1-2-2），并让梯度按 Gumbel-Softmax 概率分到多个候选码字（Soft Update），噪声尺度再由不确定性衰减逐步收掉。图中的 Soft Update 在 main 分支是实现了且生效的，缺的是上游：流过它的只有 RQ-VAE 自己的重建梯度，生成损失从未进入这张图](/ai-papers-daily/figures/differentiable-semantic-id-for-generative-recommendation/fig1.png)
 
 **前向选一个码，反向更新多个码。** 从预训练 RQ-VAE 出发，每层将物品残差 r 与候选码字 e 的相似度记作 ℓ。DRIL 给各候选加 Gumbel 噪声 g，前向用 argmax(ℓ + g) 产出离散 SID，反向经 softmax((ℓ + g)/τ) 加权的软嵌入 ē = Σ ỹ_i·e_i 传播梯度。联训阶段省去 RQ-VAE 解码器，直接在量化表示上计算重建项，总目标为 L_gen + L_vq + L_recon。
 
@@ -49,7 +49,15 @@ unverified: false
 
 **SID 是 epoch 级刷新，不是每步重算。** `trainer.py` 里 dataloader 吐出的是物品 ID，训练步内查一张缓存表 `all_item_code` 换成码字整数，并且 `.clone().detach()`。这张表每个 epoch 末由 `get_code()` 重建一次：`eval()` 模式、无噪声、对全量物品走确定性 argmax。所以一个 epoch 之内，GR 看到的历史序列和标签是完全冻结的。
 
-**推荐损失的梯度到不了码本。** `code_loss` 是在 detach 过的整数索引上算交叉熵，反向只能回到 T5 和 GR 自己的 token embedding；码本与 encoder 拿到的梯度全部来自 `L_vq + L_recon`。唯一从推荐损失流回 tokenizer 的是 σ 这一个标量（每层一个），走上面 SDUD 那个不确定性目标，学习率 `lr_sigma=0.001` 比 tokenizer 的 `lr_id=1e-5` 大 100 倍。代码里确实有一条连接量化隐变量与 GR token embedding 的 `qs_loss`，但 `qs_loss_weight=0`，实验中关闭。
+**推荐损失的梯度到不了码本，但 soft update 本身是实现了且生效的。** 两件事要分开说。`use_indicator_ste: true` 对应 `Ind = Ind_hard - Ind_soft.detach() + Ind_soft`、`x_q = Ind @ E`，即 Eq. 7/8：前向取 one-hot 选中的码字，反向经 `Ind_soft → logits = -d → d` 依赖 `E` 这条路把梯度摊到全部 256 个码字。这套机械结构完整保留。缺的是上游信号——`code_loss` 是在 detach 过的整数索引上算交叉熵，反向只能回到 T5 和 GR 自己的 token embedding；码本与 encoder 拿到的梯度全部来自 `L_vq + L_recon`。代码里有一条连接量化隐变量与 GR token embedding 的 `qs_loss`，但 `qs_loss_weight=0`，实验中关闭。
+
+**主表那个 FrqUD 臂，连 σ 这条标量通路都没有。** `run_experiment.sh` 的 `beauty:frqud` 带`--use_learnable_sigma_gumbel=false`，而 `auto_sigma_module` 只在该开关为真时创建，否则 `sigma = None`，trainer 里 `if sigma is not None:` 那个 `sigma_proxy` 块整块跳过。该臂跑的是固定尺度的标准 `F.gumbel_softmax(τ=2.0)`，所谓「衰减」是频率门控（只给 `is_hot` 的码加噪，冷码走确定性 softmax），不是噪声尺度衰减。σ 可学只发生在 SDUD 和 both 臂（`lr_sigma=0.001`，比 `lr_id=1e-5` 大 100 倍）。**所以在论文主表报告的那个配置里，从推荐损失回到 tokenizer 的梯度路径一条都没有**，两者之间唯一的耦合就是每 epoch 重刷一次 SID。
+
+**建 SID 时实际生效的 loss 只有两个。** `beauty:frqud` 下：`recon_loss`（权重 1.0）与 `vq_loss`（权重 1.0）生效；`balance_loss`（`--balance_loss_weight=0`）、`qs_loss`（权重 0）、`gate_loss`（无 gate network，返回 `None`）、`kl_loss`/`dec_cl_loss`（0）全部关闭。论文称「克制地不加码本多样性损失以隔离可微 SID 的效果」，这点代码属实。
+
+两者的关系值得留意。单层 `loss = MSE(码字, 残差) + 0.25·MSE(残差, 码字)`——MSE 对称、`.detach()` 不改值，两项数值恒等，β=0.25 的真实含义是 encoder 被拉动的力度只有码本的 1/4。跨层取 **mean 而非 sum**，每层等效只拿 1/3 权重。而 `x_q = e₀+e₁+e₂` 是等权相加（不是加权），`recon_loss = MSE(x_q, latent)` 可证恒等于最后一层的 `codebook_loss`，于是最终残差误差实际拿到约 1.42 的权重（1.0 + 1.25/3），层 0、层 1 各自只有约 0.42；同时残差逐层几何衰减，`vq_loss` 的量级又几乎由层 0 独占。整个量化目标被两头拉扯，夹在中间的层 1 两头都不沾——这与 Figure 7 里 Layer 1 塌缩最明显对得上，但论文没报分层 loss 曲线，这条是从权重结构推的。
+
+**联训期间没有任何一项 loss 把 encoder 锚回原始语义。** 联训用的 `vq.py` 全文没有 `self.decoder`，`utils.py:98` 还专门把 checkpoint 里的 `decoder.` 权重过滤掉；带 decoder、会把 `x_q` 解回 4096 维与 LLaMA 向量比对的是预训练阶段的 `scripts/rqvae/models/rqvae.py`。所以联训期的 `recon_loss` 比的是 256 维 latent 而非输入 emb，而 `recon_loss` 拉 `x_q` 贴 latent、`commitment_loss` 拉 latent 贴码字，两项都在把 encoder 往码本方向拽，没有反方向约束。存在一个退化方向：encoder 输出整体收缩贴到码本附近，两个 loss 一起降而语义丢失，且没有任何项会报警（`code_loss` 根本到不了 encoder）。实际大概没崩，靠的是 `lr_id=1e-5` 很小且只训 120 epoch，但想放大 lr 或拉长训练的人必须先知道这件事。
 
 **作者已承认这是 bug。** README 的 Important 块指向 `gradient-fix` 分支，commit 标题为 `fix: restore recommendation gradients to codebooks`，该分支 README 写明「原始论文复现路径在推荐损失梯度到达 RQ-VAE 分配与码本之前意外地 detach 掉了它」。修法是加回直通 `cached_one_hot - current_soft.detach() + current_soft`，并配了 830 行的端到端梯度测试。
 
@@ -93,7 +101,7 @@ Yelp 上 DIGER 的 NDCG@10（0.0227）略低于 LETTER（0.0231）。
 
 ## 证据的边界
 
-**最重的一条：论文的全部数字来自一个梯度被 detach 的实现，而修好之后增益消失。** 作者 `gradient-fix` 分支自报的对照显示三个数据集全部持平或略降（见上）。这意味着相对 TIGER 的 +12.0% / +7.6% / +6.1% 不是标题所主张的「端到端改写分码」带来的——那条路当时根本不通。真正起作用的是三件在梯度断开时依然成立的事：Gumbel 噪声缓解码本塌缩、每 epoch 用更新后的 tokenizer 重刷全量 SID、以及 σ 由 L_gen 学习。讽刺的是，论文批评 ETEGRec「依赖交替蒸馏而非真正联合优化」，而它自己实际跑的东西结构上更接近一个带噪声的交替式两阶段。
+**最重的一条：论文的全部数字来自一个梯度被 detach 的实现，而修好之后增益消失。** 作者 `gradient-fix` 分支自报的对照显示三个数据集全部持平或略降（见上）。这意味着相对 TIGER 的 +12.0% / +7.6% / +6.1% 不是标题所主张的「端到端改写分码」带来的——那条路当时根本不通——而且主表采用的 FrqUD 臂里 σ 不可学，连那条标量通路都没有，SID 与推荐之间唯一的耦合就是每 epoch 重刷一次码。真正起作用的是两件在梯度完全断开时依然成立的事：Gumbel 噪声缓解码本塌缩、以及每 epoch 用更新后的 tokenizer 重刷全量 SID。讽刺的是，论文批评 ETEGRec「依赖交替蒸馏而非真正联合优化」，而它自己实际跑的东西结构上更接近一个带噪声的交替式两阶段。
 
 **论文对训练细节的披露严重不足。** 历史 SID 是否每步重算、conflict code 如何维护、batch size 多大，全部没写——而这三件事恰恰决定了方法能否迁移到更大规模。只能靠读代码补齐。
 
